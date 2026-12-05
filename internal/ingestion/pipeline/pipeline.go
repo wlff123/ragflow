@@ -50,6 +50,11 @@ type Pipeline struct {
 	media   media.Cache              // optional injected run media cache
 	factory runtime.ComponentFactory // optional instance-scoped component factory
 	sink    ProgressSink             // optional progress sink; nil -> drop events (DB-independent)
+	// extraStages counts progress stages that run after the graph (e.g. the
+	// deferred-embedding index write). They are added to the component-total
+	// denominator so the document does not report 100% before they finish;
+	// the executor reports their fraction itself.
+	extraStages int
 }
 
 // PipelineOption mutates a Pipeline before Run. Used to inject test doubles
@@ -100,6 +105,18 @@ type ProgressEvent struct {
 type ProgressSink interface {
 	OnComponentTotal(ctx context.Context, taskID string, total int)
 	OnComponentProgress(ctx context.Context, ev ProgressEvent)
+}
+
+// WithExtraProgressStages reserves n post-graph progress stages in the
+// component-total denominator. The caller must drive each reserved stage to
+// completion through the sink's fraction channel, or the percent stays below
+// 100%.
+func WithExtraProgressStages(n int) PipelineOption {
+	return func(p *Pipeline) {
+		if n > 0 {
+			p.extraStages = n
+		}
+	}
 }
 
 // WithProgressSink injects a sink that receives component progress events
@@ -244,7 +261,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// progress percentage. Best-effort: a DB failure (or headless run
 	// with no DB) must not abort the pipeline — progress is observability.
 	if p.sink != nil {
-		p.sink.OnComponentTotal(ctx, p.taskID, len(p.canvas.Components))
+		p.sink.OnComponentTotal(ctx, p.taskID, len(p.canvas.Components)+p.extraStages)
 	}
 
 	runState := canvas.NewCanvasState("", p.taskID)

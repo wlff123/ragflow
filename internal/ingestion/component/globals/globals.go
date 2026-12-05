@@ -92,6 +92,24 @@ func SetTaskID(ctx context.Context, taskID string) {
 	}
 }
 
+// WithTaskScope returns a context whose TaskID is taskID. Work that runs after
+// the canvas returned (the index writer embedding chunk batches in deferred
+// mode) no longer carries the run's CanvasState, so the per-chunk cache
+// manifest would not record its keys and PurgeTask could not reclaim them.
+//
+// A context that already reports a task id is returned unchanged. Otherwise a
+// fresh state holding only the task scope is attached; the caller's own
+// CanvasState (if any) is never mutated, so the scope cannot leak beyond the
+// returned context. An empty taskID returns ctx unchanged.
+func WithTaskScope(ctx context.Context, taskID string) context.Context {
+	if taskID == "" || TaskID(ctx) != "" {
+		return ctx
+	}
+	st := runtime.NewCanvasState("", taskID)
+	st.SetGlobal(taskIDKey, taskID)
+	return runtime.WithState(ctx, st)
+}
+
 // TaskID returns the ingestion task id of the current run, or "" when the run
 // has no task scope (headless component tests, or a canvas invoked outside the
 // ingestion pipeline). Callers must treat "" as "skip per-task bookkeeping".

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component"
 
 	"go.uber.org/zap"
 )
@@ -42,6 +43,32 @@ type chunkIndexWriter struct {
 	baseName        string
 	datasetID       string
 	bulkSize        int
+
+	// embedder, when set, computes each batch's vectors right before the
+	// batch is inserted (deferred embedding). The vectors of a batch are
+	// released once it is persisted, so only one batch of vectors is alive.
+	embedder chunkBatchEmbedder
+	// onBatchWritten, when set, is called after each persisted batch with the
+	// number of chunks written so far and the total.
+	onBatchWritten func(done, total int)
+	// embedTokens accumulates the tokens embedder consumed.
+	embedTokens int
+}
+
+// chunkBatchEmbedder embeds one batch of index chunks in place.
+type chunkBatchEmbedder interface {
+	EmbedBatch(ctx context.Context, chunks []map[string]any) (int, error)
+}
+
+// withBatchEmbedder returns a copy of w that embeds every batch before
+// inserting it and releases the batch's vectors afterwards. The receiver is
+// not modified, so the executor's shared writer keeps its default behaviour.
+func (w *chunkIndexWriter) withBatchEmbedder(embedder chunkBatchEmbedder, onBatchWritten func(done, total int)) *chunkIndexWriter {
+	cp := *w
+	cp.embedder = embedder
+	cp.onBatchWritten = onBatchWritten
+	cp.embedTokens = 0
+	return &cp
 }
 
 // newChunkIndexWriter creates a chunkIndexWriter. When bulkSize is <= 0 the
@@ -89,9 +116,23 @@ func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) e
 		if end == len(chunks) && w.finalInsertFunc != nil {
 			insert = w.finalInsertFunc
 		}
+		batch := chunks[b:end]
+		if w.embedder != nil {
+			// Embed once per batch, outside the insert retry loop: a retried
+			// insert must not pay for (or re-bill) the embedding again.
+			tokens, err := w.embedder.EmbedBatch(ctx, batch)
+			if err != nil {
+				return fmt.Errorf("embed chunk batch %d-%d: %w", b, end, err)
+			}
+			w.embedTokens += tokens
+		}
+		// The private embed-text field must never reach the engine, whichever
+		// writer runs (a deferred run that reaches the plain writer is
+		// rejected earlier in indexWriterFor; this is the last guard).
+		component.StripDeferredEmbedText(batch)
 		var err error
 		for attempt := 1; attempt <= chunkInsertAttempts; attempt++ {
-			_, err = insert(ctx, chunks[b:end], w.baseName, w.datasetID)
+			_, err = insert(ctx, batch, w.baseName, w.datasetID)
 			if err == nil {
 				break
 			}
@@ -121,6 +162,14 @@ func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) e
 		}
 		if err != nil {
 			return fmt.Errorf("insert chunk batch %d-%d after %d attempts: %w", b, end, chunkInsertAttempts, err)
+		}
+		if w.embedder != nil {
+			// The batch is persisted: drop its vectors so they can be
+			// reclaimed while the next batch is embedded.
+			component.ReleaseChunkVectors(batch)
+		}
+		if w.onBatchWritten != nil {
+			w.onBatchWritten(end, len(chunks))
 		}
 	}
 	return nil

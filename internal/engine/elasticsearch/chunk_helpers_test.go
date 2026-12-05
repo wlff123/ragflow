@@ -215,6 +215,11 @@ func TestDeleteChunksPreservesStringSliceCondition(t *testing.T) {
 		case http.MethodHead:
 			w.WriteHeader(http.StatusOK)
 		case http.MethodPost:
+			if r.URL.Path == "/ragflow_tenant/_refresh" { // DeleteChunks refreshes first
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			if r.URL.Path != "/ragflow_tenant/_delete_by_query" {
 				t.Errorf("path=%s, want /ragflow_tenant/_delete_by_query", r.URL.Path)
 				http.Error(w, "unexpected request path", http.StatusNotFound)
@@ -276,6 +281,11 @@ func TestDeleteChunksIDStringSlice(t *testing.T) {
 		case http.MethodHead:
 			w.WriteHeader(http.StatusOK)
 		case http.MethodPost:
+			if r.URL.Path == "/ragflow_tenant/_refresh" { // DeleteChunks refreshes first
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			if r.URL.Path != "/ragflow_tenant/_delete_by_query" {
 				t.Errorf("path=%s, want /ragflow_tenant/_delete_by_query", r.URL.Path)
 				http.Error(w, "unexpected request path", http.StatusNotFound)
@@ -346,6 +356,11 @@ func TestDeleteChunksScopesByDataset(t *testing.T) {
 				case http.MethodHead:
 					w.WriteHeader(http.StatusOK)
 				case http.MethodPost:
+					if r.URL.Path == "/ragflow_tenant/_refresh" { // DeleteChunks refreshes first
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{}`))
+						return
+					}
 					if r.URL.Path != "/ragflow_tenant/_delete_by_query" {
 						t.Errorf("path=%s, want /ragflow_tenant/_delete_by_query", r.URL.Path)
 						http.Error(w, "unexpected request path", http.StatusNotFound)

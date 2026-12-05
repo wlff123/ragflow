@@ -81,3 +81,43 @@ func TestInsertChunksNoRefreshOmitsRefreshParam(t *testing.T) {
 		t.Fatalf("refresh param = %q, want it omitted so the index decides", refresh[0])
 	}
 }
+
+// Ingestion writes without a refresh, and delete_by_query only matches what a
+// refresh has made searchable. DeleteChunks (used to compensate a failed or
+// stopped ingestion) must refresh first or it misses the latest batch.
+func TestDeleteChunksRefreshesBeforeDeleteByQuery(t *testing.T) {
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/ragflow_tenant/_refresh":
+			_, _ = w.Write([]byte(`{"_shards":{"total":1,"successful":1,"failed":0}}`))
+		default:
+			_, _ = w.Write([]byte(`{"deleted":2,"timed_out":false,"failures":[]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("new elasticsearch client: %v", err)
+	}
+	engine := &Engine{client: client}
+
+	deleted, err := engine.DeleteChunks(t.Context(), map[string]interface{}{"id": []string{"c1", "c2"}}, "ragflow_tenant", "kb-1")
+	if err != nil || deleted != 2 {
+		t.Fatalf("DeleteChunks = %d, %v", deleted, err)
+	}
+	want := []string{"HEAD /ragflow_tenant", "POST /ragflow_tenant/_refresh", "POST /ragflow_tenant/_delete_by_query"}
+	if len(calls) != len(want) {
+		t.Fatalf("requests = %v, want %v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("requests = %v, want %v", calls, want)
+		}
+	}
+}

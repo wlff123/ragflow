@@ -1144,6 +1144,12 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 		return 0, fmt.Errorf("failed to marshal delete body: %w", err)
 	}
 
+	// delete_by_query only matches documents a refresh has made searchable,
+	// and ingestion writes with InsertChunksNoRefresh. Without this refresh a
+	// delete that follows a write within the refresh interval (compensating a
+	// failed or stopped ingestion, say) silently misses the latest batch.
+	e.refreshBeforeDelete(ctx, fullIndexName)
+
 	// Execute delete by query with refresh=true
 	refreshTrue := true
 	req := esapi.DeleteByQueryRequest{

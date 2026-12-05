@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	agentruntime "ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -86,6 +87,11 @@ type PipelineExecutor struct {
 	runPipelineFunc  func(ctx context.Context, dsl string) (map[string]any, string, error)
 	purgeTaskState   func(ctx context.Context, taskID string) error
 	progressSink     pipelinepkg.ProgressSink
+
+	// deferEmbedding is decided per run by shouldDeferEmbedding; see
+	// deferred_embedding.go. deferEmbeddingOverride replaces the env switch.
+	deferEmbedding         bool
+	deferEmbeddingOverride *bool
 }
 
 func validateTaskContext(taskCtx *TaskContext) error {
@@ -244,6 +250,10 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 	if !s.taskCtx.IsDebug() {
 		s.persistResolvedPipeline(context.WithoutCancel(ctx))
 	}
+	s.deferEmbedding = s.shouldDeferEmbedding(dsl)
+	if s.deferEmbedding {
+		ctx = component.WithDeferredEmbedding(ctx)
+	}
 
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
 	if err != nil {
@@ -256,9 +266,23 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		return s.collectDebugOutput(ctx, pipelineOutput, start)
 	}
 
+	if s.deferEmbedding {
+		// The reserved post-graph stage: the index write now carries the
+		// chunk embedding, so it gets its own lifecycle rows.
+		s.reportIndexerLifecycle(ctx, agentruntime.PhaseEnter, nil)
+	}
 	result, err := s.processOutput(ctx, pipelineOutput, start)
 	if err != nil {
+		if s.deferEmbedding {
+			s.reportIndexerLifecycle(ctx, agentruntime.PhaseError, err)
+		}
 		return nil, err
+	}
+	if s.deferEmbedding {
+		// Complete the reserved Indexer stage, including runs that wrote
+		// nothing (no chunks, or nothing embeddable).
+		s.reportIndexerProgress(ctx, 1)
+		s.reportIndexerLifecycle(ctx, agentruntime.PhaseExit, nil)
 	}
 
 	if pipelineDSL != "" && s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.PipelineLogID != nil && *s.taskCtx.IngestionTask.PipelineLogID != "" {
@@ -360,12 +384,19 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	indexChunks := append(chunks, parentChunks...)
 	indexdoc.StampDatasetPagerank(indexChunks, s.taskCtx.KB.Pagerank)
-	if err := s.indexWriter.Write(ctx, indexChunks); err != nil {
+	writer, err := s.indexWriterFor(ctx, pipelineOutput, indexChunks)
+	if err != nil {
+		return nil, fmt.Errorf("write chunks: %w", err)
+	}
+	if err := writer.Write(ctx, indexChunks); err != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", err, cleanupErr)
 		}
 		return nil, fmt.Errorf("write chunks: %w", err)
 	}
+	// Deferred mode embeds in the writer; add those tokens to the title
+	// tokens the Tokenizer reported.
+	embeddingTokenConsumption += writer.embedTokens
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
 	}
@@ -459,7 +490,7 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	if len(ids) == 0 {
 		return nil
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout(len(ids)))
 	defer cancel()
 	_, err := s.deleteChunksFunc(
 		cleanupCtx,
@@ -1203,10 +1234,17 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
 		pipelineID = s.taskCtx.IngestionTask.ID
 	}
-	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID,
+	pipeOpts := []pipelinepkg.PipelineOption{
 		pipelinepkg.WithProgressSink(s.progressSink),
 		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID),
-		pipelinepkg.WithKV(s.deps.KV))
+		pipelinepkg.WithKV(s.deps.KV),
+	}
+	if s.deferEmbedding {
+		// The deferred index write is the slow tail of the run (it now
+		// carries the embedding); reserve a progress stage for it.
+		pipeOpts = append(pipeOpts, pipelinepkg.WithExtraProgressStages(1))
+	}
+	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, pipeOpts...)
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}

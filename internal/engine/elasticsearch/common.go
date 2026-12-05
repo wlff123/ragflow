@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"io"
 
+	"ragflow/internal/common"
+
 	"github.com/elastic/go-elasticsearch/v8/esapi"
+	"go.uber.org/zap"
 )
 
 // dropIndex deletes an index
@@ -92,6 +95,24 @@ func (e *Engine) indexExists(ctx context.Context, indexName string) (bool, error
 		return false, fmt.Errorf("elasticsearch error: %s", reason)
 	}
 	return false, fmt.Errorf("elasticsearch returned error: %s", res.Status())
+}
+
+// refreshBeforeDelete makes every write acknowledged so far searchable, so a
+// following delete_by_query sees it. It is best effort: a failed refresh is
+// logged and the delete still runs, removing at least what is visible.
+func (e *Engine) refreshBeforeDelete(ctx context.Context, indexName string) {
+	req := esapi.IndicesRefreshRequest{Index: []string{indexName}}
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		common.Warn("failed to refresh index before delete",
+			zap.String("index_name", indexName), zap.Error(err))
+		return
+	}
+	defer res.Body.Close()
+	if res.IsError() {
+		common.Warn("failed to refresh index before delete",
+			zap.String("index_name", indexName), zap.String("status", res.Status()))
+	}
 }
 
 // buildMetadataIndexName returns the metadata index name for a tenant
