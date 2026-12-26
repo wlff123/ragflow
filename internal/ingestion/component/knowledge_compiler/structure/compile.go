@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/kg/fields"
 )
 
 // CompileConfig carries the per-run identity and extraction settings.
@@ -65,9 +66,9 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	idField := EntityIDField(cfg.ParserConfig)
 	var known []string
 	for _, n := range nodes {
-		v := strings.TrimSpace(stringOf(n[idField]))
+		v := strings.TrimSpace(fields.Scalar(n[idField]))
 		if v == "" {
-			v = strings.TrimSpace(entityName(n))
+			v = strings.TrimSpace(fields.EntityName(n))
 		}
 		if v == "" || slices.Contains(known, v) {
 			continue
@@ -91,11 +92,10 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	return nodes, unwrapItems(edgeRaw, relationItemFallbackKeys...), nil
 }
 
-// Shared endpoint and relation-type aliases used across extraction, row building, and merge passes.
+// Shared endpoint aliases used across extraction, row building, and merge passes.
 var (
 	sourceEndpointAliases    = []string{"source", "src", "from", "from_entity", "source_entity", "head", "start", "subject", "origin"}
 	targetEndpointAliases    = []string{"target", "tgt", "to", "to_entity", "target_entity", "tail", "end", "object", "destination"}
-	relationTypeAliases      = []string{"type", "relation", "relationship", "relation_type", "rel", "predicate", "label"}
 	entityItemFallbackKeys   = []string{"entities", "data", "results"}
 	relationItemFallbackKeys = []string{"relationships", "relations", "edges", "links", "triples", "data", "results"}
 )
@@ -294,16 +294,16 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 			"mention_count": mentionCountOf(s.payload),
 		}
 		if s.kind == "entity" {
-			if name := entityName(s.payload); name != "" {
+			if name := fields.EntityName(s.payload); name != "" {
 				meta["name"] = name
 			}
 			// entity_type_kwd is only stamped when the payload has a type —
 			// omits the column entirely for an untyped entity rather
 			// than writing a synthesized "other".
-			if typ := strings.TrimSpace(stringOf(s.payload["type"])); typ != "" {
+			if typ := strings.TrimSpace(fields.Scalar(s.payload["type"])); typ != "" {
 				meta["entity_type"] = typ
 			}
-			if desc := strings.TrimSpace(stringOf(s.payload["description"])); desc != "" {
+			if desc := strings.TrimSpace(fields.Scalar(s.payload["description"])); desc != "" {
 				meta["description"] = desc
 			}
 		} else {
@@ -313,7 +313,7 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 			if to := relationEndpoint(s.payload, tgtField, targetEndpointAliases...); to != "" {
 				meta["to"] = to
 			}
-			if typ := relationType(s.payload); typ != "" {
+			if typ := fields.RelationType(s.payload); typ != "" {
 				meta["relation_type"] = typ
 			}
 		}
@@ -366,57 +366,19 @@ func filterSelfLoopRelations(rows []common.Product) []common.Product {
 	return filtered
 }
 
-// entityName mirrors _struct_graph_entity's name resolution
-// (name → text → term → title → entity → entity_name → id, "-1" sentinel rejected).
-func entityName(payload map[string]any) string {
-	for _, k := range []string{"name", "text", "term", "title", "entity", "entity_name", "id"} {
-		if s := strings.TrimSpace(stringOf(payload[k])); s != "" && s != "-1" {
-			return s
-		}
-	}
-	return ""
-}
-
-// relationType extracts the relation label/predicate from common alias keys.
-func relationType(payload map[string]any) string {
-	for _, k := range relationTypeAliases {
-		if s := strings.TrimSpace(stringOf(payload[k])); s != "" && s != "-1" {
-			return s
-		}
-	}
-	return ""
-}
-
 // relationEndpoint resolves a relation's endpoint: the config-declared member
 // field first, then the conventional aliases (mirrors _struct_graph_relation
 // combined with _struct_relation_member_fields).
 func relationEndpoint(payload map[string]any, declared string, aliases ...string) string {
 	if declared != "" {
-		if s := strings.TrimSpace(stringOf(payload[declared])); s != "" && s != "-1" {
+		if s := strings.TrimSpace(fields.Scalar(payload[declared])); s != "" && s != "-1" {
 			return s
 		}
 	}
 	for _, k := range aliases {
-		if s := strings.TrimSpace(stringOf(payload[k])); s != "" && s != "-1" {
+		if s := strings.TrimSpace(fields.Scalar(payload[k])); s != "" && s != "-1" {
 			return s
 		}
 	}
 	return ""
-}
-
-// stringOf renders a scalar payload value; maps/slices render as "" (they are
-// not scalar text).
-func stringOf(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case float64:
-		return strings.TrimSuffix(fmt.Sprintf("%v", x), ".0")
-	case bool:
-		return fmt.Sprintf("%v", x)
-	default:
-		return ""
-	}
 }

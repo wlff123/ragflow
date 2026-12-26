@@ -73,17 +73,20 @@ type RetrievalRequest struct {
 	Page                       int
 	PageSize                   int
 	RerankCandidatesCount      *int
-	KNNTopK                    *int
-	KNNNumCandidates           *int
-	SimilarityThreshold        *float64
-	VectorSimilarityWeight     *float64
-	RankFeature                *map[string]float64
-	RerankModel                *models.RerankModel
-	EmbeddingModel             *models.EmbeddingModel
-	Aggs                       *bool
-	Highlight                  *bool
-	AllowDenseFallback         *bool
-	Filter                     map[string]interface{}
+	// RankedSourceLimit retains a prefix before score filtering for internal
+	// consumers. It does not widen the search window or the returned page.
+	RankedSourceLimit      int `json:"-"`
+	KNNTopK                *int
+	KNNNumCandidates       *int
+	SimilarityThreshold    *float64
+	VectorSimilarityWeight *float64
+	RankFeature            *map[string]float64
+	RerankModel            *models.RerankModel
+	EmbeddingModel         *models.EmbeddingModel
+	Aggs                   *bool
+	Highlight              *bool
+	AllowDenseFallback     *bool
+	Filter                 map[string]interface{}
 	// VectorOnly, when true, runs the dense leg alone: no text match expression
 	// and no fusion expression reach the engine, so the search is a pure kNN
 	// whose filter is the scope conditions only. Set by callers that need to
@@ -144,7 +147,9 @@ func SplitRetrievalDocIDs(datasetIDs, requestedIDs []string) (documentIDs, datas
 
 // RetrievalResult result from retrieval search
 type RetrievalResult struct {
-	VectorDimension int `json:"-"` // Dimension of the embedding used for this query.
+	RankedSources   []map[string]any `json:"-"` // Not thresholded hits. Revalidate before use.
+	OrdinaryHits    []map[string]any `json:"-"` // Page hits classified before the API projection drops compilation fields.
+	VectorDimension int              `json:"-"` // Dimension of the embedding used for this query.
 	Chunks          []map[string]interface{}
 	DocAggs         []map[string]interface{} // Aggregated document counts, sorted by count desc
 	Total           int64                    // Threshold-valid matches across the retrieval candidate set
@@ -264,6 +269,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Execute search via Search()
 	searchReq := &RetrievalSearchRequest{
+		retainSources:          req.RankedSourceLimit > 0 && engineType == string(engine.EngineElasticsearch),
 		TenantIDs:              req.TenantIDs,
 		Question:               req.Question,
 		KbIDs:                  req.KbIDs,
@@ -305,10 +311,6 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Sort indices (positions into search results) by score descending
 	// After sorting by score descending, we process chunks in relevance order
-	type idxScore struct {
-		idx   int
-		score float64
-	}
 	idxScores := make([]idxScore, 0, len(sim))
 	for i, s := range sim {
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
@@ -334,6 +336,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		postThreshold = 0.0
 	}
 
+	var ranked []map[string]any
+	if searchReq.retainSources {
+		ranked = rankedSourceRows(searchResult, idxScores[:min(req.RankedSourceLimit, len(idxScores))])
+	}
+
 	// Get valid indices where score >= postThreshold
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
@@ -342,7 +349,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		}
 	}
 	if len(validIdx) == 0 {
-		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		return &RetrievalResult{RankedSources: ranked, Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
 	// Calculate pagination
@@ -365,6 +372,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Build chunks for pageIdx, transforms raw search results into the API response format
 	var filteredChunks []map[string]interface{}
+	var ordinary []map[string]any
 	dim := 0
 	if searchResult.QueryVector != nil {
 		dim = len(searchResult.QueryVector)
@@ -485,6 +493,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 			}
 		}
 		filteredChunks = append(filteredChunks, resultChunk)
+		if searchReq.retainSources && types.IsOrdinaryChunk(chunk) {
+			ordinary = append(ordinary, resultChunk)
+		}
 	}
 
 	// Build document aggregation, aggregates document-level statistics across all valid chunks
@@ -553,11 +564,48 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 
 	return &RetrievalResult{
+		RankedSources:   ranked,
+		OrdinaryHits:    ordinary,
 		VectorDimension: dim,
 		Chunks:          filteredChunks,
 		DocAggs:         docAggs,
 		Total:           total,
 	}, nil
+}
+
+type idxScore struct {
+	idx   int
+	score float64
+}
+
+// Keep raw provenance (including arrays and the ES index), not GetFields'
+// string projection. Never retain embeddings or resolve an ambiguous hit ID.
+func rankedSourceRows(result *RetrievalSearchResult, order []idxScore) []map[string]any {
+	if len(result.Chunks) != len(result.IDs) {
+		return nil
+	}
+	counts := make(map[string]int, len(result.IDs))
+	for _, id := range result.IDs {
+		counts[id]++
+	}
+	var rows []map[string]any
+	for _, hit := range order {
+		if hit.idx < 0 || hit.idx >= len(result.IDs) {
+			continue
+		}
+		id, row := result.IDs[hit.idx], result.Chunks[hit.idx]
+		if id == "" || counts[id] != 1 || row["id"] != id {
+			continue
+		}
+		source := make(map[string]any, 12)
+		for _, key := range []string{"_index", "kb_id", "doc_id", "id", "docnm_kwd", "content_with_weight", "available_int", "mom_id", "source_doc_ids", "compile_kwd", "type_kwd", "compilation_template_kind_kwd", "knowledge_graph_kwd", "scope_kwd"} {
+			if v := row[key]; v != nil {
+				source[key] = v
+			}
+		}
+		rows = append(rows, source)
+	}
+	return rows
 }
 
 // scoreSearchResult computes the per-chunk term, vector, and fused
@@ -712,6 +760,7 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 
 // RetrievalSearchRequest is the request struct for RetrievalService.Search()
 type RetrievalSearchRequest struct {
+	retainSources       bool
 	Question            string
 	TenantIDs           []string
 	KbIDs               []string
@@ -879,6 +928,10 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		// weight entirely. Python's default src carries both.
 		common.PAGERANK_FLD, common.TAG_FLD,
 		"_score",
+	}
+
+	if req.retainSources {
+		src = append(src, "available_int", "compilation_template_kind_kwd", "source_doc_ids")
 	}
 
 	kwds := make(map[string]struct{})

@@ -47,6 +47,7 @@ type SearchDatasetsRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
+	KnowledgeGraph           *KnowledgeGraphOptions `json:"knowledge_graph,omitempty"`
 	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
@@ -68,10 +69,11 @@ type SearchDatasetsRequest struct {
 
 // SearchDatasetsResponse is the response structure for dataset search results.
 type SearchDatasetsResponse struct {
-	Chunks  []map[string]interface{} `json:"chunks"`
-	DocAggs []map[string]interface{} `json:"doc_aggs"`
-	Labels  *map[string]float64      `json:"labels"`
-	Total   int64                    `json:"total"`
+	KnowledgeGraph *KnowledgeGraphResult    `json:"knowledge_graph,omitempty"`
+	Chunks         []map[string]interface{} `json:"chunks"`
+	DocAggs        []map[string]interface{} `json:"doc_aggs"`
+	Labels         *map[string]float64      `json:"labels"`
+	Total          int64                    `json:"total"`
 }
 
 // SearchDatasetRequest is the request structure for searching chunks within one dataset.
@@ -83,6 +85,7 @@ type SearchDatasetRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
+	KnowledgeGraph           *KnowledgeGraphOptions `json:"knowledge_graph,omitempty"`
 	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
@@ -116,6 +119,7 @@ func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *Sear
 		DocumentIDs:              req.DocumentIDs,
 		DocIDs:                   req.DocIDs,
 		UseKG:                    req.UseKG,
+		KnowledgeGraph:           req.KnowledgeGraph,
 		KNNTopK:                  req.KNNTopK,
 		TopK:                     req.TopK,
 		KNNNumCandidates:         req.KNNNumCandidates,

@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/kg"
 )
 
 // fakeKgService records the request and returns a canned walk result.
@@ -64,12 +65,12 @@ func kgExploreContext(t *testing.T) context.Context {
 // carrying the [ID:n] handle the answer cites.
 func TestGraphExploreToolRendersSubgraphAndPassages(t *testing.T) {
 	fake := &fakeKgService{result: KgExploreResult{
-		Entities: []KgEntity{
+		Entities: []kg.Entity{
 			{Name: "Marie Curie", Type: "person", Description: "physicist"},
 			{Name: "Radium Institute", Type: "org"},
 		},
-		Relations: []KgRelation{{From: "Marie Curie", To: "Radium Institute", Type: "part_of"}},
-		Passages: []KgPassage{
+		Relations: []kg.Relation{{From: "Marie Curie", To: "Radium Institute", Type: "part_of"}},
+		Passages: []kg.Passage{
 			{ChunkID: "c1", DocID: "d1", DocName: "Curie.md", DatasetID: "kb1", Content: "Curie founded the institute."},
 		},
 	}}
@@ -229,61 +230,6 @@ func TestGraphExploreToolIsRegisteredAndBuildableByTemplate(t *testing.T) {
 	}
 	if tool.tenantID != "tenant-1" || len(tool.datasetIDs) != 1 || tool.datasetIDs[0] != "kb1" {
 		t.Errorf("scope = %q/%v, want tenant-1/[kb1]", tool.tenantID, tool.datasetIDs)
-	}
-}
-
-func TestKgParseEntityReadsPayloadAndRowFields(t *testing.T) {
-	row := map[string]interface{}{
-		"content_with_weight": `{"name":"吕布","type":"person","description":"武将","aliases":["吕奉先"]}`,
-		"source_chunk_ids":    []interface{}{"c1", "c2"},
-		"doc_id":              "d1",
-	}
-	e, ok := kgParseEntity(row)
-	if !ok {
-		t.Fatal("entity row must parse")
-	}
-	if e.Name != "吕布" || e.Type != "person" || e.Description != "武将" || e.DocID != "d1" {
-		t.Errorf("entity = %+v", e)
-	}
-	if len(e.Aliases) != 1 || e.Aliases[0] != "吕奉先" {
-		t.Errorf("aliases = %v", e.Aliases)
-	}
-	if len(e.SourceChunkIDs) != 2 {
-		t.Errorf("source chunks = %v", e.SourceChunkIDs)
-	}
-	if _, ok := kgParseEntity(map[string]interface{}{"content_with_weight": "{}"}); ok {
-		t.Error("a nameless row must be dropped")
-	}
-}
-
-func TestKgParseRelationRequiresBothEndpoints(t *testing.T) {
-	row := map[string]interface{}{
-		"id":                  "r1",
-		"from_entity_kwd":     "A",
-		"to_entity_kwd":       "B",
-		"content_with_weight": `{"type":"owns"}`,
-		"source_chunk_ids":    []string{"c9"},
-		"doc_id":              "d2",
-	}
-	r, ok := kgParseRelation(row)
-	if !ok || r.From != "A" || r.To != "B" || r.Type != "owns" || r.ID != "r1" || r.DocID != "d2" {
-		t.Fatalf("relation = %+v ok=%v", r, ok)
-	}
-	if _, ok := kgParseRelation(map[string]interface{}{"from_entity_kwd": "A"}); ok {
-		t.Error("a half-open edge must be dropped")
-	}
-}
-
-func TestKgEndpointTermsKeepsOriginalAndLowercase(t *testing.T) {
-	got := kgEndpointTerms([]string{" Marie Curie ", "marie curie", ""})
-	want := map[string]bool{"Marie Curie": true, "marie curie": true}
-	if len(got) != len(want) {
-		t.Fatalf("terms = %v, want one original + one lowercase form", got)
-	}
-	for _, term := range got {
-		if !want[term] {
-			t.Errorf("unexpected term %q", term)
-		}
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -1201,7 +1202,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
-	respondDatasetSearch(c, resp)
+	respondDatasetSearch(c, resp, req.KnowledgeGraph, common.CoalesceInt(req.Page, common.DefaultPage))
 }
 
 // SearchDataset searches chunks within a single dataset based on a question.
@@ -1272,16 +1273,27 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
-	respondDatasetSearch(c, resp)
+	respondDatasetSearch(c, resp, req.KnowledgeGraph, common.CoalesceInt(req.Page, common.DefaultPage))
 }
 
-func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse) {
+func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse, options *service.KnowledgeGraphOptions, page int) {
 	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
 		return
 	}
 	for _, chunk := range resp.Chunks {
 		delete(chunk, "content_ltks")
 		delete(chunk, "content_sm_ltks")
+	}
+	if resp.KnowledgeGraph != nil {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		finalizeKnowledgeGraph(c.Request.Context(), resp, options, page, filterChunkResponse)
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		g := resp.KnowledgeGraph
+		common.InfoCtx(c.Request.Context(), "Dataset graph response", zap.String("status", g.Status), zap.String("reason", g.Reason))
 	}
 	common.RespondSuccess(c, resp, "success")
 }

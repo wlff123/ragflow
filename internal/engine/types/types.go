@@ -46,13 +46,16 @@ type SearchRequest struct {
 	// Filtering
 	Filter             map[string]interface{} // Filters for search
 	IncludeUnavailable bool                   // Do not add the retrieval-only available_int=1 default
+	RequireComplete    bool                   // Reject partial Elasticsearch responses, even on HTTP 200
+	OmitQueryLog       bool                   // Do not log sensitive filters or matching text.
 
 	// Match expressions
 	MatchExprs []interface{} // List of match expressions: [matchText, matchDense, fusionExpr]
 
 	// Sorting and ranking
-	OrderBy     *OrderByExpr       // Order by expression (asc/desc on fields)
-	RankFeature map[string]float64 // Rank features for learning to rank
+	OrderBy            *OrderByExpr       // Order by expression (asc/desc on fields)
+	TieBreakByStoredID bool               // Only for ES indexes with a physical keyword id (not _id)
+	RankFeature        map[string]float64 // Rank features for learning to rank
 }
 
 // SearchResult unified search result for all engines
@@ -169,7 +172,7 @@ type FusionExpr struct {
 
 // LogSearchRequest logs SearchRequest in debug mode
 func LogSearchRequest(engineName string, req *SearchRequest) {
-	if !common.IsDebugEnabled() {
+	if req.OmitQueryLog || !common.IsDebugEnabled() {
 		return
 	}
 

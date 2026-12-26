@@ -1050,9 +1050,14 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
-			Value int64 `json:"value"`
+			Value    int64  `json:"value"`
+			Relation string `json:"relation"`
 		} `json:"total"`
 		Hits []struct {
 			ID        string                 `json:"_id"`
@@ -1248,12 +1253,16 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	// Add sorting if order_by specified
-	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
-		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
-		if len(sort) > 0 {
-			queryBody["sort"] = sort
+	order := esoscommon.ParseOrderByExpr(req.OrderBy)
+	if req.TieBreakByStoredID {
+		// Preserve relevance before breaking ties on the chunk writer's keyword id, never _id.
+		if len(order) == 0 && (matchText != nil || hasVectorMatch) {
+			order = append(order, map[string]any{"_score": "desc"})
 		}
+		order = append(order, map[string]any{"id": map[string]any{"order": "asc", "unmapped_type": "keyword"}})
+	}
+	if len(order) > 0 {
+		queryBody["sort"] = order
 	}
 
 	// Determine use_search_after for deep pagination
@@ -1268,7 +1277,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	//   - no dense/KNN match (knn queries do not honour `search_after` in the
 	//     same way and the Python path explicitly disallows them here)
 	hasDense := hasVectorMatch
-	hasExplicitSort := req.OrderBy != nil && len(req.OrderBy.Fields) > 0
+	hasExplicitSort := req.TieBreakByStoredID || (req.OrderBy != nil && len(req.OrderBy.Fields) > 0)
 	useSearchAfter := limit > 0 && (offset+limit > common.MAX_RESULT_WINDOW) && hasExplicitSort && !hasDense
 
 	// Apply offset/limit pagination. When useSearchAfter is true, the
@@ -1351,7 +1360,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		// each iteration a fresh bytes.NewReader.
 		payload := append([]byte(nil), buf.Bytes()...)
 		for _, indexName := range req.IndexNames {
-			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload, req.RequireComplete)
 			if esErr != nil {
 				return nil, fmt.Errorf("elasticsearch: search index %q: %w", indexName, esErr)
 			}
@@ -1363,7 +1372,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					zap.Int64("total", indexTotal),
 					zap.Int("returned", len(searchChunks)),
 					zap.Int("window", limit))
-				if limit > 0 && len(searchChunks) < limit {
+				if !req.OmitQueryLog && limit > 0 && len(searchChunks) < limit {
 					common.InfoCtx(ctx, "Elasticsearch hybrid body (window not filled)",
 						zap.Strings("indexes", req.IndexNames),
 						zap.String("body", esoscommon.ElideQueryVector(payload, esoscommon.QueryVectorFieldName)))
@@ -1498,7 +1507,7 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	perIndex := make([][]map[string]interface{}, len(req.IndexNames))
 	var totalHits int64
 	for i, indexName := range req.IndexNames {
-		chunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+		chunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload, false)
 		if esErr != nil {
 			return nil, fmt.Errorf("elasticsearch: regexp search index %q: %w", indexName, esErr)
 		}
@@ -1518,7 +1527,7 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
-func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
+func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte, requireComplete bool) ([]map[string]interface{}, int64, error) {
 	res, err := e.client.Search(
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(indexName),
@@ -1559,7 +1568,23 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, err
 	}
 
+	if err := esResp.checkComplete(requireComplete); err != nil {
+		return nil, 0, err
+	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
+}
+
+func (r *SearchResponse) checkComplete(required bool) error {
+	if !required {
+		return nil
+	}
+	if r.TimedOut {
+		return fmt.Errorf("elasticsearch search timed out: %w", context.DeadlineExceeded)
+	}
+	if r.Shards.Failed > 0 || r.Hits.Total.Relation == "gte" {
+		return fmt.Errorf("incomplete elasticsearch search response")
+	}
+	return nil
 }
 
 // searchAfterFetcher issues one ES search request with the given batch
@@ -1786,6 +1811,9 @@ func (e *Engine) executeSearchRequest(
 	var esResp SearchResponse
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
+	}
+	if err := esResp.checkComplete(req.RequireComplete); err != nil {
+		return SearchResponse{}, err
 	}
 	return esResp, nil
 }

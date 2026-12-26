@@ -2491,6 +2491,10 @@ Retrieves chunks from specified datasets.
   - `"highlight"`: `boolean`
   - `"cross_languages"`: `list[string]`
   - `"metadata_condition"`: `object`
+  - `"knowledge_graph"`: `object`
+    - `"enabled"`: `boolean`
+    - `"include_context_chunk"`: `boolean`
+    - `"include_related_passages"`: `boolean`
   - `"use_kg"`: `boolean`
   - `"include_knowledge_compilation"`: `boolean`
   - `"knowledge_compilation_scope"`: `string`
@@ -2561,7 +2565,13 @@ curl --request POST \
   Selects which searchable knowledge-compilation chunks to include: `"dataset"` for dataset artifacts, `"document"` for document artifacts, or `"all"` for both. Defaults to `"dataset"` when omitted, `null`, or an empty string. Ordinary source chunks remain eligible. When `"include_knowledge_compilation"` is `false`, all compiled chunks are excluded regardless of scope. Unsupported scope values and non-string values return an argument error. Intermediate wiki rows and disabled chunks remain excluded.
   With `"document_ids"` or metadata filtering, document artifacts and source chunks are limited to the selected documents; dataset artifacts must reference a selected document in their `source_doc_ids`. This parameter is also supported by `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`.
 - `"use_kg"`: `boolean`
-  Defaults to `false`. For this endpoint (`POST /api/v1/retrieval`), setting this to `true` does not enable multi-hop graph retrieval; the request continues through ordinary hybrid retrieval. The same limitation applies to `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. To control whether searchable knowledge-compilation chunks are included in ordinary retrieval, use `"include_knowledge_compilation"` and `"knowledge_compilation_scope"`. Knowledge graph generation and viewing through Knowledge Compilation are separate capabilities.
+  Legacy option. It neither enables nor overrides graph retrieval, even in a saved search.
+- `"knowledge_graph"`: `object`, optional
+  Also supported by `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. Requires Elasticsearch, a document-level graph built by Knowledge Compilation, and the server setting `RAGFLOW_KNOWLEDGE_GRAPH_RETRIEVAL_ENABLED=true` (off by default).
+  - `"enabled"` (default `false`): Add up to two hops of cited graph relations from readable documents matching this request. Omitting the object, passing `null`, or leaving it disabled skips the graph and omits `data.knowledge_graph`.
+  - `"include_context_chunk"` (default `true`): When a graph is found, prepend one synthetic summary to the first page only. Set this to `false` to keep the original `chunks` list, including its length, and still receive the structured graph.
+  - `"include_related_passages"` (default `false`): With `enabled: true`, look for additional original excerpts linked by entities on the first page only. This does not add excerpts to `chunks` or change the summary.
+  - All three options are booleans. For example, `"enabled": "true"` returns argument error `101`. `null` uses the default.
 - `"rerank_id"`: `string`
   The ID of the rerank model.
 - `"keyword"`: `boolean`
@@ -2595,6 +2605,59 @@ curl --request POST \
       - `"≥"`
       - `"≤"`
     - `"value"`: `string` - The value to compare.
+
+##### Requesting graph evidence
+
+To retrieve ordinary source chunks and separate graph evidence without including compiled artifacts in the ordinary ranking:
+
+```json
+{
+  "dataset_ids": ["kb-1"],
+  "question": "Alice",
+  "include_knowledge_compilation": false,
+  "knowledge_graph": {"enabled": true, "include_context_chunk": false}
+}
+```
+
+Graph retrieval does not change the ranking, `total`, `labels`, or `doc_aggs`. With the summary enabled, `chunks` may contain `page_size + 1` items or a summary alone when `total` is zero. Identify the summary by `id: "kg:context"` and `chunk_type: "knowledge_graph"`. Its dataset and document IDs are empty. Cite the original passages, not the summary.
+
+Example `data.knowledge_graph`:
+
+```json
+{
+  "status": "ok",
+  "context": "[G1] Alice —joined→ Project X",
+  "entities": [
+    {"id": "e1", "dataset_id": "kb-1", "document_id": "doc-1", "template_id": "tpl-1", "name": "Alice", "type": "person"},
+    {"id": "e2", "dataset_id": "kb-1", "document_id": "doc-1", "template_id": "tpl-1", "name": "Project X", "type": "project"}
+  ],
+  "relations": [{"from": "e1", "to": "e2", "type": "joined", "hop": 1, "evidence_refs": ["G1"]}],
+  "passages": [{"ref": "G1", "id": "chunk-1", "document_id": "doc-1", "dataset_id": "kb-1", "document_keyword": "Team", "content": "Alice joined Project X."}]
+}
+```
+
+Relations are not sorted strictly by hop. After direct links and shared neighbors, a connected pair whose relation labels match different parts of the question can appear before other first-hop relations. For a single starting entity, if no such pair was found, a detail in the cited text can help rank a second hop whose label is too general. This fallback requires both endpoints of each edge in one clause of its own source. It does not add text to the summary or fetch more passages.
+
+A second hop must match an endpoint name from a preceding first hop in the same dataset and template. This is a search clue, not proof of identity. Endpoints from different source documents get different entity IDs, even when their names and types match. `entities[].document_id` identifies the cited document. The summary marks ambiguous names with their IDs, for example `Alex (e1)` and `Alex (e4)`. Check the original text before combining facts across documents.
+
+Entity IDs and evidence references are local to the response. `passages[].id` is the real chunk ID. An excerpt shortened by the graph service has `truncated: true`. A reference identifies a compiler-linked source; verify the claim against its text.
+
+To request the summary and supplementary text on page 1, set `"knowledge_graph": {"enabled": true, "include_context_chunk": true, "include_related_passages": true}`. Only the summary is added to `data.chunks`. Read `related_passages` separately; callers that read only `chunks` miss these excerpts. For example, to build the answer input without repeating the summary:
+
+```js
+const input = [...data.chunks, ...(data.knowledge_graph?.related_passages ?? [])];
+```
+
+The optional `related_passages` array uses the same source fields as `passages` but has **no** `ref`. These excerpts are leads to check, not evidence for a relation. They never appear in `evidence_refs`. The field is omitted when there are no qualifying excerpts or the lookup is skipped.
+
+The service looks for supplementary text in two steps:
+
+1. **Other documents first.** For each dataset, use the first three eligible ordinary hits, or cited graph endpoints if there are no eligible hits. For child hits, use the original chunk ID and text before replacing them with the parent for display. Exclude documents already represented by an ordinary source or a relation citation. Matches must share the graph template, entity type and name. The lookup reads up to 128 entity rows per stage and up to 64 source chunks per dataset. A matching name must point to only one additional document, counting even documents without usable source chunks. An incomplete or unparseable name lookup skips this step for that dataset. A sentence must contain either two independent names from the same ordinary hit or a graph endpoint and a separate term from the question.
+2. **One more excerpt from a cited document if space remains.** On Elasticsearch, the service can reuse the first 64 ranked candidates from the same ordinary search, including candidates below `similarity_threshold`. The question must match the relation label and exactly one endpoint of a single unambiguous cited first hop. The service takes the first unseen original excerpt from that document that mentions the other endpoint. It does not run another search, change ordinary hits or counts, or turn this excerpt into evidence. This step does not require `include_context_chunk`.
+
+`ok` can also mean that only related excerpts were found. In that case `context` is empty, `entities`, `relations` and `passages` are empty arrays, and there is no summary chunk. `empty` means neither a citable relation nor a requested related excerpt was found in scope. `degraded` means the graph was discarded; `reason` is `disabled`, `scope_unresolved`, `budget_exceeded`, `timeout`, `engine_error`, or `output_blocked`. Both statuses return an empty context and three empty arrays, preserving successful ordinary results. A failed ordinary search is not retried through the graph.
+
+The graph budget is shared across datasets: 1,500 ms, four non-empty datasets, 4,096 documents per dataset, and 32 search calls. Results contain at most six relations, six cited excerpts, and 1,200 summary characters. Each dataset walk uses at most eight searches, including one batched read for up to 12 candidate document/chunk pairs. The service verifies each pair against the original source and keeps up to six valid excerpts in candidate order. It does not fetch more pages to replace missing excerpts. After all relation walks, the optional lookup uses up to three remaining search calls per dataset, reserving 100 ms for output checks. It returns at most two additional excerpts across all datasets, one per document. Insufficient budget or a failed supplementary read skips that lookup; a blocked output discards the entire graph.
 
 #### Response
 

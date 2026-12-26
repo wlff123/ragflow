@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -492,6 +493,54 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 	check("string_slice_value", map[string]interface{}{
 		"id": []string{"a", "b", "c"},
 	}, []string{"id", "_id"}, "terms")
+}
+
+func TestCompleteSearchAndStoredIDOrderAreOptIn(t *testing.T) {
+	const id = `{"id":{"order":"asc","unmapped_type":"keyword"}}`
+	for _, tc := range []struct {
+		name, fields, relation, wantSort string
+		text, strict, fail               bool
+	}{
+		{"ordinary", `"timed_out":true`, "eq", "", true, false, false},
+		{"filter", `"_shards":{"failed":0}`, "eq", `[` + id + `]`, false, true, false},
+		{"keyword", `"timed_out":false`, "eq", `[{"_score":"desc"},` + id + `]`, true, true, false},
+		{"timeout", `"timed_out":true`, "eq", "", false, true, true},
+		{"partial", `"_shards":{"failed":1}`, "eq", "", false, true, true},
+		{"inexact total", `"timed_out":false`, "gte", "", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Sort json.RawMessage `json:"sort"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if string(body.Sort) != tc.wantSort {
+					t.Errorf("sort = %s, want %s", body.Sort, tc.wantSort)
+				}
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{` + tc.fields + `,"hits":{"total":{"value":1,"relation":"` + tc.relation + `"},"hits":[{"_id":"one"}]}}`))
+			}))
+			defer server.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := &types.SearchRequest{IndexNames: []string{"ragflow_t"}, RequireComplete: tc.strict, TieBreakByStoredID: tc.wantSort != ""}
+			if tc.text {
+				req.MatchExprs = []any{&types.MatchTextExpr{Fields: []string{"name_kwd"}, MatchingText: "Alice"}}
+			}
+			got, err := (&Engine{client: client}).Search(t.Context(), req)
+			if errors.Is(err, context.DeadlineExceeded) != (tc.name == "timeout") {
+				t.Fatalf("unexpected timeout classification: %v", err)
+			}
+			if (err != nil) != tc.fail || (tc.fail && got != nil) || (!tc.fail && (got == nil || len(got.Chunks) != 1)) {
+				t.Fatalf("response: %+v, err: %v", got, err)
+			}
+		})
+	}
 }
 
 // TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:

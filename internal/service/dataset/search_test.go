@@ -266,7 +266,7 @@ func TestDisabledCompilationStillPromotesOrdinaryParent(t *testing.T) {
 	disabled := false
 	eng := &compilationSearchEngine{rows: []map[string]interface{}{
 		{"id": "compiled", "compile_kwd": "page_index", "available_int": 1},
-		{"id": "child-1", "mom_id": "parent-1", "doc_id": "doc-1", "kb_id": "kb-1", "available_int": 1},
+		{"id": "child-1", "mom_id": "parent-1", "doc_id": "doc-1", "kb_id": "kb-1", "content_with_weight": "child text", "available_int": 1},
 		{"id": "parent-1", "doc_id": "doc-1", "kb_id": "kb-1", "content_with_weight": "parent content", "available_int": 0},
 	}}
 	filter := knowledgeCompilationFilter(&disabled, "all")
@@ -279,8 +279,14 @@ func TestDisabledCompilationStillPromotesOrdinaryParent(t *testing.T) {
 		t.Fatalf("initial hits = %#v, want only the ordinary child", hits.Chunks)
 	}
 	hits.Chunks[0]["chunk_id"] = hits.Chunks[0]["id"]
-	chunks := nlp.RetrievalByChildren(hits.Chunks, []string{"tenant-1"}, eng, t.Context())
-	formatDatasetSearchChunks(chunks, &disabled)
+	svc := DatasetService{docEngine: eng}
+	var expansion graphExpansion
+	result := &nlp.RetrievalResult{Chunks: hits.Chunks, OrdinaryHits: hits.Chunks}
+	chunks := svc.prepareSearchChunks(t.Context(), result, []string{"tenant-1"}, &disabled, &expansion)
+	seeds := expansion.hits
+	if len(seeds) != 1 || seeds[0].ChunkID != "child-1" || seeds[0].Content != "child text" {
+		t.Fatalf("graph lost the source used during compilation: %+v", seeds)
+	}
 	if len(chunks) != 1 || chunks[0]["id"] != "parent-1" || chunks[0]["content"] != "parent content" {
 		t.Fatalf("parent promotion changed: %#v", chunks)
 	}

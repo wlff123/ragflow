@@ -323,6 +323,7 @@ const (
 	EnvMinioRegion                       = "MINIO_REGION"
 	EnvLang                              = "LANG"
 	EnvLanguage                          = "LANGUAGE"
+	EnvKnowledgeGraphRetrievalEnabled    = "RAGFLOW_KNOWLEDGE_GRAPH_RETRIEVAL_ENABLED"
 	EnvChunkFeedbackEnabled              = "CHUNK_FEEDBACK_ENABLED"
 	EnvChunkFeedbackWeighting            = "CHUNK_FEEDBACK_WEIGHTING"
 	EnvComposeProfiles                   = "COMPOSE_PROFILES"

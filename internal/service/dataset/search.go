@@ -267,10 +267,35 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 		}
 	}
+	// Only the ordinary route appends dataset artifact IDs to a clone of
+	// docIDs. Graph retrieval always sees the final ACL/metadata intersection.
+	modifiedQuestion := question
+	// Even an empty page can use independent graph seeds. Keep candidates
+	// request-local and only publish a successful model attempt to finish.
+	var expansion *graphExpansion
+	if wantsRelatedPassages(req.KnowledgeGraph, page) && common.GetEnvBool(common.EnvKnowledgeGraphRetrievalEnabled, false) {
+		expansion = &graphExpansion{}
+	}
+	finish := func(resp *service.SearchDatasetsResponse, err error) (*service.SearchDatasetsResponse, error) {
+		if err != nil || req.KnowledgeGraph == nil || !req.KnowledgeGraph.Enabled {
+			return resp, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		resp.KnowledgeGraph = d.retrieveGraph(ctx, kbRecords, docIDs, modifiedQuestion, expansion)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return resp, nil
+	}
+	emptyResult := func() (*service.SearchDatasetsResponse, error) {
+		emptyLabels := map[string]float64{}
+		return finish(&service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels}, nil)
+	}
 	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
 	if len(docIDs) == 0 && !includeDatasetProducts {
-		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		return emptyResult()
 	}
 	if !metadataApplied && len(docIDs) > 0 && manualCandidates != nil {
 		matching := make(map[string]struct{}, len(manualCandidates))
@@ -299,12 +324,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	if len(docIDs) == 0 && !includeDatasetProducts {
-		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		return emptyResult()
 	}
 
 	// Apply cross_languages and keyword extraction
-	modifiedQuestion := question
 	if len(crossLanguages) > 0 {
 		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", question, crossLanguages)
 		if err != nil {
@@ -362,6 +385,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Highlight:                  req.Highlight,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
+		if expansion != nil {
+			retrievalReq.RankedSourceLimit = graphRankedWindow
+		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
 		if includeDatasetProducts {
 			// Dataset artifacts use dataset IDs instead of source document IDs.
@@ -373,14 +399,11 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			return nil, fmt.Errorf("retrieval search failed: %w", err)
 		}
 
-		filteredChunks := retrievalResult.Chunks
-
 		if useKG {
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
-		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
+		filteredChunks := d.prepareSearchChunks(ctx, retrievalResult, tenantIDs, req.IncludeCompiledChunks, expansion)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
@@ -411,7 +434,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", err)
 			}
 		}
-		return runRetrieval(ctx, embeddingModel, rerankModel)
+		return finish(runRetrieval(ctx, embeddingModel, rerankModel))
 	}
 
 	// The retrieval is a read-only pipeline (question embedding, engine
@@ -464,10 +487,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 			return m.rerank.ModelID
 		}, failoverCanRetry)
-	if err != nil {
-		return nil, err
+	return finish(result, err)
+}
+
+// Compiled graph rows refer to the original hits, not their display parents.
+func (d *DatasetService) prepareSearchChunks(ctx context.Context, result *nlp.RetrievalResult, tenantIDs []string, includeCompiled *bool, expansion *graphExpansion) []map[string]any {
+	if expansion != nil {
+		expansion.hits = relatedSeeds(result.OrdinaryHits)
+		expansion.ranked = result.RankedSources
 	}
-	return result, nil
+	chunks := nlp.RetrievalByChildren(result.Chunks, tenantIDs, d.docEngine, ctx)
+	formatDatasetSearchChunks(chunks, includeCompiled)
+	return chunks
 }
 
 // formatDatasetSearchChunks applies API field names and compilation visibility after parent promotion.

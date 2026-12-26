@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/kg/fields"
 )
 
 // TestIssue22340_UnwrapItems verifies that unwrapItems supports LLM responses
@@ -105,7 +106,7 @@ func TestIssue22340_EndpointAndTypeAliases(t *testing.T) {
 		t.Errorf("relationEndpoint to_entity: got %q, want \"Pump-001\"", to)
 	}
 
-	typ := relationType(payload)
+	typ := fields.RelationType(payload)
 	if typ != "repairs" {
 		t.Errorf("relationType relation: got %q, want \"repairs\"", typ)
 	}

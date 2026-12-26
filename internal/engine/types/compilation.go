@@ -107,6 +107,12 @@ func IsCompilationRow(row map[string]any) bool {
 	return isType
 }
 
+// IsOrdinaryChunk checks the original engine fields before API projection.
+func IsOrdinaryChunk(row map[string]any) bool {
+	return (row["knowledge_graph_kwd"] == nil || row["knowledge_graph_kwd"] == "") && row["scope_kwd"] != "dataset" &&
+		!IsCompilationRow(row) && CompilationKind(row) == ""
+}
+
 // RowCreatedAtMillis reads the moment a compiled row appeared, from the stamp the
 // writer left on it.
 //

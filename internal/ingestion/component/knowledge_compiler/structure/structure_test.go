@@ -14,6 +14,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/progress"
+	"ragflow/internal/kg/fields"
 )
 
 // ---- mocks ----
@@ -207,7 +208,7 @@ func sameLogicalItem(a, b map[string]any) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	aName, bName := entityName(a), entityName(b)
+	aName, bName := fields.EntityName(a), fields.EntityName(b)
 	if aName != "" && bName != "" {
 		if aName == bName {
 			return true
@@ -217,7 +218,7 @@ func sameLogicalItem(a, b map[string]any) bool {
 	}
 	as, bs := relationEndpoint(a, "", "source"), relationEndpoint(b, "", "source")
 	at, bt := relationEndpoint(a, "", "target"), relationEndpoint(b, "", "target")
-	return as != "" && as == bs && at == bt && stringOf(a["type"]) == stringOf(b["type"])
+	return as != "" && as == bs && at == bt && fields.Scalar(a["type"]) == fields.Scalar(b["type"])
 }
 
 // hashEmbedder is content-deterministic: identical text => identical (unit)
@@ -635,7 +636,7 @@ func TestLLMMergeDeciderContracts(t *testing.T) {
 	if merged.ID != "row-alpha" {
 		t.Errorf("merged row must preserve the existing id, got %q", merged.ID)
 	}
-	if got := entityName(parsePayload(merged.Content)); got != "Alpha" {
+	if got := fields.EntityName(parsePayload(merged.Content)); got != "Alpha" {
 		t.Errorf("merged canonical name = %q, want Alpha", got)
 	}
 	if ids := common.MetaStringSlice(merged.Meta, "source_chunk_ids"); len(ids) != 2 {
@@ -834,7 +835,7 @@ func TestMergeEntitiesByNameIgnoresType(t *testing.T) {
 	if merged["name"] != "Engine" || merged["type"] != "component" {
 		t.Fatalf("merge should preserve the first entity identity: %v", merged)
 	}
-	if !strings.Contains(stringOf(merged["description"]), "controls the vehicle") {
+	if !strings.Contains(fields.Scalar(merged["description"]), "controls the vehicle") {
 		t.Fatalf("merge should retain both descriptions: %v", merged)
 	}
 }

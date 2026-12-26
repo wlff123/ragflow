@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/kg/fields"
 )
 
 // Graph projections and rebuild, mirroring 's
@@ -15,11 +16,11 @@ import (
 // graph-node shape (mention_count starts at 1; the row's filtered
 // source_chunk_ids column is authoritative for provenance).
 func graphEntity(payload map[string]any, sourceChunkIDs []string) map[string]any {
-	name := entityName(payload)
+	name := fields.EntityName(payload)
 	if name == "" {
 		return nil
 	}
-	typ := strings.TrimSpace(stringOf(payload["type"]))
+	typ := strings.TrimSpace(fields.Scalar(payload["type"]))
 	if typ == "" {
 		typ = "other"
 	}
@@ -31,7 +32,7 @@ func graphEntity(payload map[string]any, sourceChunkIDs []string) map[string]any
 		}
 	case []any:
 		for _, e := range v {
-			if s := strings.TrimSpace(stringOf(e)); s != "" {
+			if s := strings.TrimSpace(fields.Scalar(e)); s != "" {
 				aliases = append(aliases, s)
 			}
 		}
@@ -42,9 +43,9 @@ func graphEntity(payload map[string]any, sourceChunkIDs []string) map[string]any
 			}
 		}
 	}
-	description := strings.TrimSpace(stringOf(payload["description"]))
+	description := strings.TrimSpace(fields.Scalar(payload["description"]))
 	if description == "" {
-		description = strings.TrimSpace(stringOf(payload["definition_excerpt"]))
+		description = strings.TrimSpace(fields.Scalar(payload["definition_excerpt"]))
 	}
 	entity := map[string]any{
 		"aliases":          aliases,
@@ -64,7 +65,7 @@ func graphEntity(payload map[string]any, sourceChunkIDs []string) map[string]any
 			if !ok {
 				continue
 			}
-			if q := strings.TrimSpace(stringOf(m["quote"])); q != "" {
+			if q := strings.TrimSpace(fields.Scalar(m["quote"])); q != "" {
 				verified = append(verified, m)
 			}
 		}
@@ -86,7 +87,7 @@ func graphRelation(payload map[string]any) map[string]any {
 	if src == tgt {
 		return nil
 	}
-	typ := strings.TrimSpace(stringOf(payload["type"]))
+	typ := strings.TrimSpace(fields.Scalar(payload["type"]))
 	if typ == "" {
 		typ = "related"
 	}
@@ -113,7 +114,7 @@ func mergeGraphEntities(entities []map[string]any) []map[string]any {
 		}
 		target := out[idx]
 		target["mention_count"] = mentionOf(target) + mentionOf(entity)
-		target["type"] = preferredEntityType(stringOf(target["type"]), stringOf(entity["type"]))
+		target["type"] = preferredEntityType(fields.Scalar(target["type"]), fields.Scalar(entity["type"]))
 		target["aliases"] = unionOrdered(toStrings(target["aliases"]), toStrings(entity["aliases"]))
 		if target["description"] == "" && entity["description"] != "" {
 			target["description"] = entity["description"]
@@ -184,10 +185,10 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 	childNames := map[string]bool{}
 	containerNames := map[string]bool{}
 	for _, r := range relations {
-		if name := strings.TrimSpace(stringOf(r["to"])); name != "" {
+		if name := strings.TrimSpace(fields.Scalar(r["to"])); name != "" {
 			childNames[name] = true
 		}
-		if name := strings.TrimSpace(stringOf(r["from"])); name != "" {
+		if name := strings.TrimSpace(fields.Scalar(r["from"])); name != "" {
 			containerNames[name] = true
 		}
 	}
@@ -197,7 +198,7 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 
 	byType := map[string][]map[string]any{}
 	for _, e := range entities {
-		typ := strings.TrimSpace(stringOf(e["type"]))
+		typ := strings.TrimSpace(fields.Scalar(e["type"]))
 		if typ == "" {
 			typ = "other"
 		}
@@ -208,7 +209,7 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 	containerTypes := map[string]bool{}
 	for typ, ents := range byType {
 		for _, e := range ents {
-			if name := strings.TrimSpace(stringOf(e["name"])); containerNames[name] {
+			if name := strings.TrimSpace(fields.Scalar(e["name"])); containerNames[name] {
 				containerTypes[typ] = true
 				break
 			}
@@ -216,7 +217,7 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 	}
 	var containers []map[string]any
 	for _, e := range entities {
-		if containerTypes[strings.TrimSpace(stringOf(e["type"]))] {
+		if containerTypes[strings.TrimSpace(fields.Scalar(e["type"]))] {
 			containers = append(containers, e)
 		}
 	}
@@ -228,7 +229,7 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 	dominantType, best := "include", 0
 	counts := map[string]int{}
 	for _, r := range relations {
-		if t := strings.TrimSpace(stringOf(r["type"])); t != "" {
+		if t := strings.TrimSpace(fields.Scalar(r["type"])); t != "" {
 			counts[t]++
 			if counts[t] > best {
 				best, dominantType = counts[t], t
@@ -238,13 +239,13 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 
 	existing := map[[2]string]bool{}
 	for _, r := range relations {
-		existing[[2]string{strings.TrimSpace(stringOf(r["from"])), strings.TrimSpace(stringOf(r["to"]))}] = true
+		existing[[2]string{strings.TrimSpace(fields.Scalar(r["from"])), strings.TrimSpace(fields.Scalar(r["to"]))}] = true
 	}
 
 	var repaired []map[string]any
 	for _, ent := range entities {
-		name := strings.TrimSpace(stringOf(ent["name"]))
-		typ := strings.TrimSpace(stringOf(ent["type"]))
+		name := strings.TrimSpace(fields.Scalar(ent["name"]))
+		typ := strings.TrimSpace(fields.Scalar(ent["type"]))
 		if typ == "" {
 			typ = "other"
 		}
@@ -258,7 +259,7 @@ func attachOrphanEntities(entities, relations []map[string]any) []map[string]any
 		bestName := ""
 		bestOverlap, bestSpecificity := 0, 0
 		for _, cand := range containers {
-			candName := strings.TrimSpace(stringOf(cand["name"]))
+			candName := strings.TrimSpace(fields.Scalar(cand["name"]))
 			if candName == "" || candName == name {
 				continue
 			}

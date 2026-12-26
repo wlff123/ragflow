@@ -8,6 +8,7 @@ import (
 
 	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/kg/fields"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -260,13 +261,13 @@ func mergeEntitiesByName(existing, incoming common.Product) map[string]any {
 	existingPayload := parsePayload(existing.Content)
 	incomingPayload := parsePayload(incoming.Content)
 	for key, value := range incomingPayload {
-		if _, exists := merged[key]; !exists || strings.TrimSpace(stringOf(merged[key])) == "" {
+		if _, exists := merged[key]; !exists || strings.TrimSpace(fields.Scalar(merged[key])) == "" {
 			merged[key] = value
 		}
 	}
-	merged["type"] = preferredEntityType(stringOf(existingPayload["type"]), stringOf(incomingPayload["type"]))
-	left := strings.TrimSpace(stringOf(existingPayload["description"]))
-	right := strings.TrimSpace(stringOf(incomingPayload["description"]))
+	merged["type"] = preferredEntityType(fields.Scalar(existingPayload["type"]), fields.Scalar(incomingPayload["type"]))
+	left := strings.TrimSpace(fields.Scalar(existingPayload["description"]))
+	right := strings.TrimSpace(fields.Scalar(incomingPayload["description"]))
 	if left != "" && right != "" && !strings.EqualFold(left, right) {
 		merged["description"] = left + "\n" + right
 	} else if left != "" {
@@ -288,7 +289,7 @@ func (d *LLMMergeDecider) BuildReplacement(ctx context.Context, existing, incomi
 	if kind == "entity" {
 		oldName := entityNameValue(existing)
 		incomingName := entityNameValue(incoming)
-		canonical := entityName(merged)
+		canonical := fields.EntityName(merged)
 		if canonical == "" {
 			canonical = oldName
 		}
@@ -594,7 +595,7 @@ func applyMergeInvariants(existing common.Product, mergedPayload map[string]any,
 		tgtMember = strings.TrimSpace(memberFields[1])
 	}
 
-	from := strings.TrimSpace(stringOf(existing.Meta["from"]))
+	from := strings.TrimSpace(fields.Scalar(existing.Meta["from"]))
 	if from == "" {
 		from = relationEndpoint(existingPayload, srcMember, sourceEndpointAliases...)
 	}
@@ -603,7 +604,7 @@ func applyMergeInvariants(existing common.Product, mergedPayload map[string]any,
 		setEndpointField(mergedPayload, srcAliases, from)
 	}
 
-	to := strings.TrimSpace(stringOf(existing.Meta["to"]))
+	to := strings.TrimSpace(fields.Scalar(existing.Meta["to"]))
 	if to == "" {
 		to = relationEndpoint(existingPayload, tgtMember, targetEndpointAliases...)
 	}
@@ -674,13 +675,13 @@ func rewriteRelationPayload(payload map[string]any, aliases map[string]string, m
 	}
 	srcAliases := endpointAliasesWithMember(sourceEndpointAliases, srcMember)
 	tgtAliases := endpointAliasesWithMember(targetEndpointAliases, tgtMember)
-	for _, fields := range [][]string{srcAliases, tgtAliases} {
-		for _, field := range fields {
+	for _, keys := range [][]string{srcAliases, tgtAliases} {
+		for _, field := range keys {
 			v, ok := payload[field]
 			if !ok || v == nil {
 				continue
 			}
-			old := strings.TrimSpace(stringOf(v))
+			old := strings.TrimSpace(fields.Scalar(v))
 			if old == "" {
 				continue
 			}
@@ -698,15 +699,15 @@ func rewriteRelationPayload(payload map[string]any, aliases map[string]string, m
 // _struct_rebuild_doc_storage_doc).
 func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string]any, memberFields ...string) {
 	if kind == "entity" {
-		if name := entityName(payload); name != "" {
+		if name := fields.EntityName(payload); name != "" {
 			meta["name"] = name
 		} else {
 			delete(meta, "name")
 		}
-		if typ := strings.TrimSpace(stringOf(payload["type"])); typ != "" {
+		if typ := strings.TrimSpace(fields.Scalar(payload["type"])); typ != "" {
 			meta["entity_type"] = typ
 		}
-		if desc := strings.TrimSpace(stringOf(payload["description"])); desc != "" {
+		if desc := strings.TrimSpace(fields.Scalar(payload["description"])); desc != "" {
 			meta["description"] = desc
 		}
 		return
@@ -718,17 +719,17 @@ func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string
 	if len(memberFields) > 1 {
 		tgtMember = strings.TrimSpace(memberFields[1])
 	}
-	if strings.TrimSpace(stringOf(meta["from"])) == "" {
+	if strings.TrimSpace(fields.Scalar(meta["from"])) == "" {
 		if from := relationEndpoint(payload, srcMember, sourceEndpointAliases...); from != "" {
 			meta["from"] = from
 		}
 	}
-	if strings.TrimSpace(stringOf(meta["to"])) == "" {
+	if strings.TrimSpace(fields.Scalar(meta["to"])) == "" {
 		if to := relationEndpoint(payload, tgtMember, targetEndpointAliases...); to != "" {
 			meta["to"] = to
 		}
 	}
-	if typ := relationType(payload); typ != "" {
+	if typ := fields.RelationType(payload); typ != "" {
 		meta["relation_type"] = typ
 	}
 }
@@ -737,7 +738,7 @@ func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string
 // the meta stamp), mirroring _struct_entity_name.
 func entityNameValue(p common.Product) string {
 	if payload := parsePayload(p.Content); payload != nil {
-		if name := entityName(payload); name != "" {
+		if name := fields.EntityName(payload); name != "" {
 			return name
 		}
 	}
