@@ -296,8 +296,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
 	if len(docIDs) == 0 && !includeDatasetProducts {
-		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		return emptySearchResponse(req.UseKG), nil
 	}
 	if !metadataApplied && len(docIDs) > 0 && manualCandidates != nil {
 		matching := make(map[string]struct{}, len(manualCandidates))
@@ -332,8 +331,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	if len(docIDs) == 0 && !includeDatasetProducts {
-		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		return emptySearchResponse(req.UseKG), nil
 	}
 
 	// A whole-dataset search hands the engine every readable document id as a
@@ -447,6 +445,16 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}, nil
 	}
 
+	finish := func(resp *service.SearchDatasetsResponse, model *modelModule.EmbeddingModel, err error) (*service.SearchDatasetsResponse, error) {
+		if err != nil || !req.UseKG {
+			return resp, err
+		}
+		d.appendGraphEvidence(ctx, req, resp, kbRecords, docIDs, page, model)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return resp, nil
+	}
 	if len(targets) == 0 {
 		// Get embedding model
 		var embeddingModel *modelModule.EmbeddingModel
@@ -464,7 +472,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", err)
 			}
 		}
-		return runRetrieval(ctx, embeddingModel, rerankModel)
+		resp, err := runRetrieval(ctx, embeddingModel, rerankModel)
+		return finish(resp, embeddingModel, err)
 	}
 
 	resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
@@ -487,6 +496,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 	}
 	var result *service.SearchDatasetsResponse
+	var usedEmbedding *modelModule.EmbeddingModel
 	err = nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
 		func(ctx context.Context, resolved *nlp.RetrievalModels) error {
 			resp, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
@@ -494,12 +504,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 				return invErr
 			}
 			result = resp
+			usedEmbedding = resolved.Embedding
 			return nil
 		})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return finish(result, usedEmbedding, err)
 }
 
 type docMetadataEnricher interface {

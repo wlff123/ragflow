@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1339,6 +1340,11 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse) {
 	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
 		return
+	}
+	if resp.KGStatus == "ok" && !slices.ContainsFunc(resp.Chunks, func(c map[string]any) bool {
+		return c["chunk_type"] == "graph_evidence"
+	}) {
+		resp.KGStatus = "empty"
 	}
 	for _, chunk := range resp.Chunks {
 		delete(chunk, "content_ltks")

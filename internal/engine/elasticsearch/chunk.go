@@ -811,6 +811,11 @@ func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBy
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
+	TimedOut        *bool `json:"timed_out"`
+	TerminatedEarly bool  `json:"terminated_early"`
+	Shards          struct {
+		Failed *int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1128,7 +1133,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		// each iteration a fresh bytes.NewReader.
 		payload := append([]byte(nil), buf.Bytes()...)
 		for _, indexName := range req.IndexNames {
-			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+			searchChunks, indexTotal, esErr := e.searchIndex(ctx, indexName, payload, req.RequireComplete)
 			if esErr != nil {
 				return nil, fmt.Errorf("elasticsearch: search index %q: %w", indexName, esErr)
 			}
@@ -1296,13 +1301,20 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
+	return e.searchIndex(ctx, indexName, payload, false)
+}
+func (e *Engine) searchIndex(ctx context.Context, indexName string, payload []byte, strict bool) ([]map[string]interface{}, int64, error) {
 	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
-		return e.client.Search(
+		opts := []func(*esapi.SearchRequest){
 			e.client.Search.WithContext(ctx),
 			e.client.Search.WithIndex(indexName),
 			e.client.Search.WithBody(bytes.NewReader(payload)),
 			e.client.Search.WithTrackTotalHits(true),
-		)
+		}
+		if strict {
+			opts = append(opts, e.client.Search.WithAllowPartialSearchResults(false))
+		}
+		return e.client.Search(opts...)
 	})
 	if err != nil {
 		common.Warn("Elasticsearch query failed", zap.String("index", indexName), zap.Error(err))
@@ -1315,7 +1327,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		if readErr != nil {
 			return nil, 0, fmt.Errorf("read elasticsearch error response: %w", readErr)
 		}
-		if res.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(bodyBytes) {
+		if !strict && res.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(bodyBytes) {
 			return nil, 0, nil
 		}
 		common.Warn("Elasticsearch error response", zap.String("index", indexName), zap.String("body", string(bodyBytes)))
@@ -1329,6 +1341,9 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, err
 	}
 
+	if strict && (esResp.TimedOut == nil || *esResp.TimedOut || esResp.Shards.Failed == nil || *esResp.Shards.Failed != 0 || esResp.TerminatedEarly) {
+		return nil, 0, fmt.Errorf("elasticsearch: incomplete search for %q", indexName)
+	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
 }
 

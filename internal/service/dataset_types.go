@@ -61,6 +61,7 @@ type EmbeddingCheckResponse struct {
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
+	UseKG                    bool                   `json:"use_kg,omitempty"`
 	DiversifyDatasets        bool                   `json:"-"`
 	BoostEvidence            bool                   `json:"-"`
 	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
@@ -137,10 +138,11 @@ func metadataFieldSelection(fields []string) []interface{} {
 
 // SearchDatasetsResponse is the response structure for dataset search results.
 type SearchDatasetsResponse struct {
-	Chunks  []map[string]interface{} `json:"chunks"`
-	DocAggs []map[string]interface{} `json:"doc_aggs"`
-	Labels  *map[string]float64      `json:"labels"`
-	Total   int64                    `json:"total"`
+	KGStatus string                   `json:"kg_status,omitempty"`
+	Chunks   []map[string]interface{} `json:"chunks"`
+	DocAggs  []map[string]interface{} `json:"doc_aggs"`
+	Labels   *map[string]float64      `json:"labels"`
+	Total    int64                    `json:"total"`
 }
 
 // SearchDatasetRequest is the request structure for searching chunks within one dataset.

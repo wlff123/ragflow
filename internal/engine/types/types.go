@@ -62,6 +62,8 @@ func RejectChunkObjects(engine, kind string, rows ...map[string]any) error {
 
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
+	// RequireComplete rejects missing indexes and partial results for bounded, non-paginated ES lookups.
+	RequireComplete bool
 	// Search target
 	IndexNames []string // For ES: index names; For Infinity: treated as table name prefixes
 	KbIDs      []string // Knowledge base IDs filter
